@@ -4,11 +4,13 @@ import crypto from 'node:crypto';
 import {
   addMinutesToDateAndTime,
   checkGateCompatibility,
+  computeAbsoluteFlightWindow,
   computeDelayMinutes,
   DEFAULT_SIM_DATE,
   findGateConflictsForFlight,
   formatMinutesToTime,
   parseTimeToMinutes,
+  toEpochMinutes,
 } from '../shared/ops.ts';
 import {
   AirportStateSchema,
@@ -17,6 +19,7 @@ import {
   type AuditCategory,
   type AuditEntry,
   type BaggageItem,
+  type BulkDelayInput,
   type ConnectionLink,
   type CreateBaggageInput,
   type CreateFlightInput,
@@ -96,11 +99,13 @@ function formatConflictMessage(conflicts: GateConflict[]): string {
 
 type StateListener = (payload: { revision: number; category: string; summary: string }) => void;
 
-class AeroOpsStore {
+export class AeroOpsStore {
   private state: AirportState;
+  private readonly storePath: string;
   private listeners = new Set<StateListener>();
 
-  constructor() {
+  constructor(storePath: string = STORE_PATH) {
+    this.storePath = storePath;
     this.state = this.loadFromDisk();
   }
 
@@ -121,8 +126,8 @@ class AeroOpsStore {
 
   private loadFromDisk(): AirportState {
     try {
-      if (fs.existsSync(STORE_PATH)) {
-        const raw = fs.readFileSync(STORE_PATH, 'utf8');
+      if (fs.existsSync(this.storePath)) {
+        const raw = fs.readFileSync(this.storePath, 'utf8');
         const parsed = JSON.parse(raw);
         const validated = AirportStateSchema.safeParse(parsed);
         if (validated.success) {
@@ -138,12 +143,13 @@ class AeroOpsStore {
   }
 
   private persistToDisk(next: AirportState): void {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    const dir = path.dirname(this.storePath);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
-    const tmpPath = `${STORE_PATH}.tmp`;
+    const tmpPath = `${this.storePath}.tmp`;
     fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), 'utf8');
-    fs.renameSync(tmpPath, STORE_PATH);
+    fs.renameSync(tmpPath, this.storePath);
   }
 
   private appendAudit(
@@ -422,16 +428,16 @@ class AeroOpsStore {
     const warnings = this.validateGateForFlight(updated, next.flights, next.gates);
     next.flights[idx] = updated;
 
-    if (estimatedTime !== existing.estimatedTime) {
+    if (estimatedTime !== existing.estimatedTime || updated.flightDate !== existing.flightDate) {
       const baseMin = parseTimeToMinutes(estimatedTime);
       for (const task of next.turnaroundTasks) {
-        if (task.flightId === flightId) {
+        if (task.flightId === flightId && task.status !== 'Completed') {
           task.dueTime = formatMinutesToTime(baseMin + task.dueOffsetMinutes);
         }
       }
     }
 
-    const summary = `Updated ${updated.flightNumber}: status ${updated.status}, est. ${updated.estimatedTime} UTC.`;
+    const summary = `Updated ${updated.flightNumber}: status ${updated.status}, est. ${updated.flightDate} ${updated.estimatedTime} UTC.`;
     this.appendAudit(next, {
       actorRole,
       category: 'flight',
@@ -441,6 +447,107 @@ class AeroOpsStore {
     });
     const committed = this.commit(next, 'flight', summary);
     return { flight: updated, warnings, state: committed };
+  }
+
+  public bulkDelayFlights(
+    input: BulkDelayInput,
+    actorRole: UserRole = 'supervisor'
+  ): { updatedCount: number; skippedIds: string[]; warnings: string[]; state: AirportState } {
+    const next = structuredClone(this.state);
+    const snapshot: UndoSnapshot = {
+      kind: 'full_flight_gate',
+      flights: structuredClone(next.flights),
+      turnaroundTasks: structuredClone(next.turnaroundTasks),
+    };
+
+    const uniqueIds = Array.from(new Set(input.flightIds));
+    const warnings: string[] = [];
+    const skippedIds: string[] = [];
+    const updatedNumbers: string[] = [];
+
+    // First stage all shifted times so mutual shifts on the same gate are evaluated together
+    const stagedIndices: number[] = [];
+    for (const id of uniqueIds) {
+      const idx = next.flights.findIndex((f) => f.id === id);
+      if (idx === -1 || next.flights[idx].status === 'Cancelled' || next.flights[idx].status === 'Arrived' || next.flights[idx].status === 'Departed') {
+        skippedIds.push(id);
+        continue;
+      }
+      const existing = next.flights[idx];
+      const shifted = addMinutesToDateAndTime(
+        existing.flightDate || next.meta.currentSimDate || DEFAULT_SIM_DATE,
+        existing.estimatedTime,
+        input.deltaMinutes
+      );
+      const schedAbs = toEpochMinutes(
+        existing.flightDate || next.meta.currentSimDate || DEFAULT_SIM_DATE,
+        existing.scheduledTime
+      );
+      const estAbs = toEpochMinutes(shifted.date, shifted.time);
+      const delayMinutes = Math.max(0, estAbs - schedAbs);
+      const nextStatus =
+        delayMinutes >= 15 && existing.status === 'Scheduled'
+          ? 'Delayed'
+          : delayMinutes < 15 && existing.status === 'Delayed'
+          ? 'Scheduled'
+          : existing.status;
+
+      const reasonNote = input.reason?.trim()
+        ? `Bulk adjust ${input.deltaMinutes > 0 ? '+' : ''}${input.deltaMinutes}m: ${input.reason.trim()}`
+        : `Bulk adjust ${input.deltaMinutes > 0 ? '+' : ''}${input.deltaMinutes}m.`;
+
+      next.flights[idx] = {
+        ...existing,
+        flightDate: shifted.date,
+        estimatedTime: shifted.time,
+        delayMinutes,
+        status: nextStatus,
+        notes: existing.notes ? `${existing.notes} ${reasonNote}` : reasonNote,
+        updatedAt: new Date().toISOString(),
+      };
+      stagedIndices.push(idx);
+      updatedNumbers.push(existing.flightNumber);
+    }
+
+    if (stagedIndices.length === 0) {
+      throw new DomainError(
+        400,
+        'NO_ELIGIBLE_FLIGHTS',
+        'No active scheduled or delayed flights were eligible for bulk adjustment.'
+      );
+    }
+
+    // Validate gate overlaps for all adjusted flights
+    for (const idx of stagedIndices) {
+      const candidate = next.flights[idx];
+      const w = this.validateGateForFlight(candidate, next.flights, next.gates);
+      warnings.push(...w);
+
+      // Cascade incomplete turnaround tasks
+      const baseMin = parseTimeToMinutes(candidate.estimatedTime);
+      for (const task of next.turnaroundTasks) {
+        if (task.flightId === candidate.id && task.status !== 'Completed') {
+          task.dueTime = formatMinutesToTime(baseMin + task.dueOffsetMinutes);
+        }
+      }
+    }
+
+    const sign = input.deltaMinutes > 0 ? '+' : '';
+    const summary = `Bulk adjusted ${updatedNumbers.length} flight(s) by ${sign}${input.deltaMinutes}m (${updatedNumbers.slice(0, 5).join(', ')}${updatedNumbers.length > 5 ? '...' : ''}).`;
+    this.appendAudit(next, {
+      actorRole,
+      category: 'flight',
+      action: 'Bulk delay applied',
+      summary,
+      snapshot,
+    });
+    const committed = this.commit(next, 'flight', summary);
+    return {
+      updatedCount: updatedNumbers.length,
+      skippedIds,
+      warnings: Array.from(new Set(warnings)),
+      state: committed,
+    };
   }
 
   public deleteFlight(flightId: string, actorRole: UserRole = 'supervisor'): AirportState {
@@ -803,11 +910,30 @@ class AeroOpsStore {
     };
 
     const existing = next.manifests[idx];
+    const nextCheckedIn = input.checkedIn ?? existing.checkedIn;
+    const nextBoarded = input.boarded ?? existing.boarded;
+    const nextStandby = input.standby ?? existing.standby;
+
+    if (nextBoarded > nextCheckedIn) {
+      throw new DomainError(
+        400,
+        'INVALID_MANIFEST_COUNTS',
+        `Boarded count (${nextBoarded}) cannot exceed checked-in passengers (${nextCheckedIn}).`
+      );
+    }
+    if (nextCheckedIn > existing.totalBooked + nextStandby) {
+      throw new DomainError(
+        400,
+        'INVALID_MANIFEST_COUNTS',
+        `Checked-in count (${nextCheckedIn}) cannot exceed booked + standby capacity (${existing.totalBooked + nextStandby}).`
+      );
+    }
+
     const updated: PassengerManifest = {
       ...existing,
-      checkedIn: input.checkedIn ?? existing.checkedIn,
-      boarded: input.boarded ?? existing.boarded,
-      standby: input.standby ?? existing.standby,
+      checkedIn: nextCheckedIn,
+      boarded: nextBoarded,
+      standby: nextStandby,
       wheelchairAssist: input.wheelchairAssist ?? existing.wheelchairAssist,
       vipCount: input.vipCount ?? existing.vipCount,
       connectingCount: input.connectingCount ?? existing.connectingCount,
@@ -844,6 +970,9 @@ class AeroOpsStore {
       category: input.category,
       severity: input.severity,
       location: input.location,
+      linkedGateId: input.linkedGateId ?? null,
+      linkedFlightId: input.linkedFlightId ?? null,
+      linkedTerminal: input.linkedTerminal ?? null,
       status: 'Open',
       description: input.description,
       simTime: next.meta.currentSimTime,
@@ -961,7 +1090,7 @@ class AeroOpsStore {
 
       const baseMin = parseTimeToMinutes(newEst);
       for (const task of next.turnaroundTasks) {
-        if (task.flightId === outbound.id) {
+        if (task.flightId === outbound.id && task.status !== 'Completed') {
           task.dueTime = formatMinutesToTime(baseMin + task.dueOffsetMinutes);
         }
       }
@@ -999,19 +1128,39 @@ class AeroOpsStore {
     };
 
     const eq = next.equipment[idx];
-    if (input.assignedFlightId !== undefined) {
-      if (input.assignedFlightId !== null) {
-        const flight = next.flights.find((f) => f.id === input.assignedFlightId);
-        if (!flight) {
-          throw new DomainError(404, 'FLIGHT_NOT_FOUND', 'Target flight not found.');
-        }
-        eq.assignedFlightId = flight.id;
-        eq.status = 'Assigned';
-        eq.terminal = flight.terminal;
-      } else {
-        eq.assignedFlightId = null;
-        if (eq.status === 'Assigned') eq.status = 'Available';
+    const requestedStatus = input.status ?? eq.status;
+    if (input.assignedFlightId !== undefined && input.assignedFlightId !== null) {
+      if (requestedStatus === 'Maintenance') {
+        throw new DomainError(
+          400,
+          'EQUIPMENT_MAINTENANCE',
+          `GSE ${eq.assetCode} is in maintenance and cannot be assigned to a flight.`
+        );
       }
+      const flight = next.flights.find((f) => f.id === input.assignedFlightId);
+      if (!flight) {
+        throw new DomainError(404, 'FLIGHT_NOT_FOUND', 'Target flight not found.');
+      }
+      if (eq.assignedFlightId && eq.assignedFlightId !== flight.id) {
+        const currentFlight = next.flights.find((f) => f.id === eq.assignedFlightId);
+        if (currentFlight && currentFlight.status !== 'Cancelled' && currentFlight.status !== 'Arrived' && currentFlight.status !== 'Departed') {
+          const wA = computeAbsoluteFlightWindow(currentFlight);
+          const wB = computeAbsoluteFlightWindow(flight);
+          if (Math.max(wA.start, wB.start) < Math.min(wA.end, wB.end)) {
+            throw new DomainError(
+              409,
+              'EQUIPMENT_CONFLICT',
+              `GSE ${eq.assetCode} is already assigned to overlapping flight ${currentFlight.flightNumber} (${currentFlight.estimatedTime} UTC). Unassign it first or select another unit.`
+            );
+          }
+        }
+      }
+      eq.assignedFlightId = flight.id;
+      eq.status = 'Assigned';
+      eq.terminal = flight.terminal;
+    } else if (input.assignedFlightId === null) {
+      eq.assignedFlightId = null;
+      if (eq.status === 'Assigned') eq.status = 'Available';
     }
     if (input.status !== undefined) {
       eq.status = input.status;

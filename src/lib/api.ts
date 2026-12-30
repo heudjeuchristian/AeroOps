@@ -3,6 +3,7 @@ import type {
   AssignGateInput,
   AuditEntry,
   BaggageItem,
+  BulkDelayInput,
   ConnectionLink,
   CreateBaggageInput,
   CreateFlightInput,
@@ -101,6 +102,15 @@ export const api = {
     request<{ message: string; state: AirportState }>(
       `/api/flights/${encodeURIComponent(id)}`,
       { method: 'DELETE' }
+    ),
+
+  bulkDelayFlights: (input: BulkDelayInput) =>
+    request<{ updatedCount: number; skippedIds: string[]; warnings: string[]; state: AirportState }>(
+      '/api/flights/bulk-delay',
+      {
+        method: 'POST',
+        body: JSON.stringify(input),
+      }
     ),
 
   assignGate: (flightId: string, input: AssignGateInput) =>

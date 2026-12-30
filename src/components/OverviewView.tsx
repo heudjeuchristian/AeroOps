@@ -12,6 +12,7 @@ export type NavSection =
   | 'irrops'
   | 'incidents'
   | 'crew'
+  | 'analytics'
   | 'audit';
 
 interface OverviewViewProps {
@@ -39,8 +40,9 @@ export function OverviewView({
   );
   const openIncidents = (state.incidents ?? []).filter((i) => i.status !== 'Resolved');
 
+  const flightMap = new Map(state.flights.map((f) => [f.id, f]));
   const overdueTasks = state.turnaroundTasks.filter((t) =>
-    isTaskOverdue(t, state.meta.currentSimTime)
+    isTaskOverdue(t, state.meta.currentSimTime, state.meta.currentSimDate, flightMap.get(t.flightId))
   );
   const exceptionBags = state.baggageItems.filter(
     (b) => b.status === 'Exception' || b.status === 'Mishandled'

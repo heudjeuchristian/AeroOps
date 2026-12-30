@@ -2,13 +2,18 @@ import { useMemo, useState, type FormEvent } from 'react';
 import { AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import type {
   CreateIncidentInput,
+  Flight,
+  Gate,
   Incident,
   IncidentCategory,
   IncidentStatus,
+  Terminal,
 } from '../../shared/types.ts';
 
 interface IncidentsViewProps {
   incidents: Incident[];
+  gates: Gate[];
+  flights: Flight[];
   canEdit: boolean;
   onCreateIncident: (input: CreateIncidentInput) => Promise<void>;
   onUpdateIncident: (id: string, input: { status: IncidentStatus }) => Promise<void>;
@@ -26,6 +31,8 @@ const CATEGORIES: IncidentCategory[] = [
 
 export function IncidentsView({
   incidents,
+  gates,
+  flights,
   canEdit,
   onCreateIncident,
   onUpdateIncident,
@@ -37,6 +44,9 @@ export function IncidentsView({
   const [category, setCategory] = useState<IncidentCategory>('Terminal');
   const [severity, setSeverity] = useState<'Low' | 'Medium' | 'High'>('Medium');
   const [location, setLocation] = useState('');
+  const [linkedTerminal, setLinkedTerminal] = useState<string>('');
+  const [linkedGateId, setLinkedGateId] = useState<string>('');
+  const [linkedFlightId, setLinkedFlightId] = useState<string>('');
   const [description, setDescription] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -58,10 +68,16 @@ export function IncidentsView({
         category,
         severity,
         location: location.trim(),
+        linkedTerminal: linkedTerminal ? (linkedTerminal as Terminal) : null,
+        linkedGateId: linkedGateId || null,
+        linkedFlightId: linkedFlightId || null,
         description: description.trim(),
       });
       setTitle('');
       setLocation('');
+      setLinkedTerminal('');
+      setLinkedGateId('');
+      setLinkedFlightId('');
       setDescription('');
       setShowForm(false);
     } finally {
@@ -179,6 +195,51 @@ export function IncidentsView({
               />
             </label>
           </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <label className="space-y-1 text-xs font-medium text-[#334155]">
+              <span>Link terminal (optional)</span>
+              <select
+                value={linkedTerminal}
+                onChange={(e) => setLinkedTerminal(e.target.value)}
+                className="w-full px-3 py-2 text-sm bg-white border border-[#CBD2DC] rounded-md text-[#0F172A]"
+              >
+                <option value="">None</option>
+                <option value="A">Terminal A</option>
+                <option value="B">Terminal B</option>
+                <option value="C">Terminal C</option>
+              </select>
+            </label>
+            <label className="space-y-1 text-xs font-medium text-[#334155]">
+              <span>Link gate (optional)</span>
+              <select
+                value={linkedGateId}
+                onChange={(e) => setLinkedGateId(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#CBD2DC] rounded-md text-[#0F172A]"
+              >
+                <option value="">None</option>
+                {gates.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    Gate {g.code} (T{g.terminal})
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="space-y-1 text-xs font-medium text-[#334155]">
+              <span>Link flight (optional)</span>
+              <select
+                value={linkedFlightId}
+                onChange={(e) => setLinkedFlightId(e.target.value)}
+                className="w-full px-3 py-2 text-sm font-mono bg-white border border-[#CBD2DC] rounded-md text-[#0F172A]"
+              >
+                <option value="">None</option>
+                {flights.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.flightNumber} ({f.origin}→{f.destination})
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -231,7 +292,15 @@ export function IncidentsView({
                     <span className={`text-xs ${sevTone}`}>{inc.severity}</span>
                   </div>
                   <div className="text-xs text-[#64748B] tabular-nums">
-                    {inc.category} · {inc.location} · Logged {inc.simTime} UTC
+                    {inc.category} · {inc.location}
+                    {inc.linkedTerminal ? ` · Term ${inc.linkedTerminal}` : ''}
+                    {inc.linkedGateId
+                      ? ` · Gate ${gates.find((g) => g.id === inc.linkedGateId)?.code ?? inc.linkedGateId}`
+                      : ''}
+                    {inc.linkedFlightId
+                      ? ` · Flight ${flights.find((f) => f.id === inc.linkedFlightId)?.flightNumber ?? inc.linkedFlightId}`
+                      : ''}
+                    {' '}· Logged {inc.simTime} UTC
                   </div>
                   <p className="text-sm text-[#334155] leading-relaxed max-w-3xl pt-0.5">
                     {inc.description}

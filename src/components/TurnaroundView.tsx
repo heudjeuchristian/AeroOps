@@ -8,6 +8,7 @@ interface TurnaroundViewProps {
   flights: Flight[];
   gates: Gate[];
   tasks: TurnaroundTask[];
+  currentSimDate: string;
   currentSimTime: string;
   canEdit: boolean;
   onToggleTask: (taskId: string, status: TurnaroundTaskStatus) => Promise<void>;
@@ -23,6 +24,7 @@ export function TurnaroundView({
   flights,
   gates,
   tasks,
+  currentSimDate,
   currentSimTime,
   canEdit,
   onToggleTask,
@@ -40,7 +42,9 @@ export function TurnaroundView({
           .filter((t) => t.flightId === id)
           .sort((a, b) => a.sortOrder - b.sortOrder);
         const completed = flightTasks.filter((t) => t.status === 'Completed').length;
-        const overdue = flightTasks.filter((t) => isTaskOverdue(t, currentSimTime)).length;
+        const overdue = flightTasks.filter((t) =>
+          isTaskOverdue(t, currentSimTime, currentSimDate, flight)
+        ).length;
         return {
           flight,
           tasks: flightTasks,
@@ -52,7 +56,7 @@ export function TurnaroundView({
       .filter((x): x is NonNullable<typeof x> => x !== null)
       .filter((x) => (!onlyOverdue ? true : x.overdue > 0))
       .sort((a, b) => b.overdue - a.overdue || a.flight.estimatedTime.localeCompare(b.flight.estimatedTime));
-  }, [flights, tasks, currentSimTime, onlyOverdue]);
+  }, [flights, tasks, currentSimDate, currentSimTime, onlyOverdue]);
 
   const [selectedFlightId, setSelectedFlightId] = useState<string | null>(null);
   const activeGroup =
@@ -195,7 +199,7 @@ export function TurnaroundView({
 
               <div className="divide-y divide-[#E2E6EC]">
                 {activeGroup.tasks.map((task) => {
-                  const overdue = isTaskOverdue(task, currentSimTime);
+                  const overdue = isTaskOverdue(task, currentSimTime, currentSimDate, activeGroup.flight);
                   const isBusy = busyTaskId === task.id;
                   return (
                     <div

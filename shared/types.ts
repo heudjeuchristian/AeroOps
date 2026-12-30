@@ -396,6 +396,9 @@ export const IncidentSchema = z.object({
   category: IncidentCategorySchema,
   severity: z.enum(['Low', 'Medium', 'High']),
   location: z.string().trim().min(2).max(60),
+  linkedGateId: z.string().nullable().optional(),
+  linkedFlightId: z.string().nullable().optional(),
+  linkedTerminal: TerminalSchema.nullable().optional(),
   status: IncidentStatusSchema,
   description: z.string().trim().min(3).max(500),
   simTime: TimeStringSchema,
@@ -409,6 +412,9 @@ export const CreateIncidentInputSchema = z.object({
   category: IncidentCategorySchema,
   severity: z.enum(['Low', 'Medium', 'High']).default('Medium'),
   location: z.string().trim().min(2).max(60),
+  linkedGateId: z.string().nullable().optional(),
+  linkedFlightId: z.string().nullable().optional(),
+  linkedTerminal: TerminalSchema.nullable().optional(),
   description: z.string().trim().min(3).max(500),
 });
 export type CreateIncidentInput = z.infer<typeof CreateIncidentInputSchema>;
@@ -418,10 +424,22 @@ export const UpdateIncidentInputSchema = z.object({
   category: IncidentCategorySchema.optional(),
   severity: z.enum(['Low', 'Medium', 'High']).optional(),
   location: z.string().trim().min(2).max(60).optional(),
+  linkedGateId: z.string().nullable().optional(),
+  linkedFlightId: z.string().nullable().optional(),
+  linkedTerminal: TerminalSchema.nullable().optional(),
   status: IncidentStatusSchema.optional(),
   description: z.string().trim().min(3).max(500).optional(),
 });
 export type UpdateIncidentInput = z.infer<typeof UpdateIncidentInputSchema>;
+
+export const BulkDelayInputSchema = z.object({
+  flightIds: z.array(z.string().min(1)).min(1, 'Select at least one flight.').max(100),
+  deltaMinutes: z.number().int().min(-120).max(240).refine((v) => v !== 0, {
+    message: 'Delay adjustment must be non-zero.',
+  }),
+  reason: z.string().trim().max(180).optional(),
+});
+export type BulkDelayInput = z.infer<typeof BulkDelayInputSchema>;
 
 export const CreateBaggageInputSchema = z.object({
   tagNumber: z

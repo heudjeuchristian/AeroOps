@@ -2,15 +2,17 @@ import { useMemo, useState } from 'react';
 import { AlertCircle, AlertTriangle, CheckCircle2, GripVertical, Wrench } from 'lucide-react';
 import {
   checkGateCompatibility,
-  computeFlightWindow,
+  computeAbsoluteFlightWindow,
   findAllGateConflicts,
-  parseTimeToMinutes,
+  toEpochMinutes,
 } from '../../shared/ops.ts';
-import type { Flight, Gate, Terminal } from '../../shared/types.ts';
+import type { Flight, Gate, Incident, Terminal } from '../../shared/types.ts';
 
 interface GateMatrixViewProps {
   flights: Flight[];
   gates: Gate[];
+  incidents: Incident[];
+  currentSimDate: string;
   currentSimTime: string;
   canEdit: boolean;
   onAssignGate: (flightId: string, gateId: string | null) => Promise<string[]>;
@@ -18,14 +20,19 @@ interface GateMatrixViewProps {
   onEditFlight: (flight: Flight) => void;
 }
 
-const TIMELINE_START_MIN = 12 * 60; // 12:00 UTC
-const TIMELINE_END_MIN = 18 * 60; // 18:00 UTC
-const TIMELINE_SPAN = TIMELINE_END_MIN - TIMELINE_START_MIN;
-const HOUR_TICKS = ['12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00'];
+type TimelinePreset = 'peak' | 'day' | 'full';
+
+const WINDOW_PRESETS: Record<TimelinePreset, { label: string; startHour: number; endHour: number; stepHours: number }> = {
+  peak: { label: '12–18h', startHour: 12, endHour: 18, stepHours: 1 },
+  day: { label: '08–20h', startHour: 8, endHour: 20, stepHours: 2 },
+  full: { label: '00–24h', startHour: 0, endHour: 24, stepHours: 4 },
+};
 
 export function GateMatrixView({
   flights,
   gates,
+  incidents,
+  currentSimDate,
   currentSimTime,
   canEdit,
   onAssignGate,
@@ -33,6 +40,8 @@ export function GateMatrixView({
   onEditFlight,
 }: GateMatrixViewProps) {
   const [terminalFilter, setTerminalFilter] = useState<'ALL' | Terminal>('ALL');
+  const [viewDate, setViewDate] = useState<string>(currentSimDate);
+  const [windowPreset, setWindowPreset] = useState<TimelinePreset>('peak');
   const [draggingFlightId, setDraggingFlightId] = useState<string | null>(null);
   const [hoverGateId, setHoverGateId] = useState<string | null>(null);
   const [selectedFlightId, setSelectedFlightId] = useState<string | null>(null);
@@ -41,6 +50,33 @@ export function GateMatrixView({
     message: string;
   } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const preset = WINDOW_PRESETS[windowPreset];
+  const windowStartAbs = toEpochMinutes(viewDate, `${String(preset.startHour).padStart(2, '0')}:00`);
+  const windowEndAbs =
+    preset.endHour === 24
+      ? toEpochMinutes(viewDate, '00:00') + 1440
+      : toEpochMinutes(viewDate, `${String(preset.endHour).padStart(2, '0')}:00`);
+  const windowSpan = windowEndAbs - windowStartAbs;
+
+  const hourTicks = useMemo(() => {
+    const ticks: string[] = [];
+    for (let h = preset.startHour; h <= preset.endHour; h += preset.stepHours) {
+      ticks.push(`${String(h === 24 ? 24 : h).padStart(2, '0')}:00`);
+    }
+    return ticks;
+  }, [preset]);
+
+  const openIncidentsByGate = useMemo(() => {
+    const map = new Map<string, Incident[]>();
+    for (const inc of incidents) {
+      if (inc.status === 'Resolved' || !inc.linkedGateId) continue;
+      const list = map.get(inc.linkedGateId) ?? [];
+      list.push(inc);
+      map.set(inc.linkedGateId, list);
+    }
+    return map;
+  }, [incidents]);
 
   const visibleGates = useMemo(
     () => (terminalFilter === 'ALL' ? gates : gates.filter((g) => g.terminal === terminalFilter)),
@@ -58,10 +94,11 @@ export function GateMatrixView({
     [flights, selectedFlightId]
   );
 
-  const currentLinePct = Math.max(
-    0,
-    Math.min(100, ((parseTimeToMinutes(currentSimTime) - TIMELINE_START_MIN) / TIMELINE_SPAN) * 100)
-  );
+  const currentAbsMin = toEpochMinutes(currentSimDate, currentSimTime);
+  const currentLineVisible = currentAbsMin >= windowStartAbs && currentAbsMin <= windowEndAbs;
+  const currentLinePct = currentLineVisible
+    ? ((currentAbsMin - windowStartAbs) / windowSpan) * 100
+    : -1;
 
   const executeAssign = async (flightId: string, gateId: string | null) => {
     const flight = flights.find((f) => f.id === flightId);
@@ -102,11 +139,11 @@ export function GateMatrixView({
   };
 
   const getBlockStyle = (flight: Flight) => {
-    const w = computeFlightWindow(flight);
-    const startClamped = Math.max(TIMELINE_START_MIN, w.start);
-    const endClamped = Math.min(TIMELINE_END_MIN, w.end);
-    const left = ((startClamped - TIMELINE_START_MIN) / TIMELINE_SPAN) * 100;
-    const width = Math.max(4, ((endClamped - startClamped) / TIMELINE_SPAN) * 100);
+    const w = computeAbsoluteFlightWindow(flight);
+    const startClamped = Math.max(windowStartAbs, w.start);
+    const endClamped = Math.min(windowEndAbs, w.end);
+    const left = ((startClamped - windowStartAbs) / windowSpan) * 100;
+    const width = Math.max(3.5, ((endClamped - startClamped) / windowSpan) * 100);
     return { left: `${left}%`, width: `${width}%` };
   };
 
@@ -180,32 +217,62 @@ export function GateMatrixView({
               Drag any flight block onto a gate row, or select a flight and click a target gate. Server enforces overlap and body-size checks.
             </p>
           </div>
-          <div
-            className="inline-flex items-center bg-[#F1F3F6] p-1 rounded-md"
-            role="group"
-            aria-label="Filter gates by terminal"
-          >
-            {(['ALL', 'A', 'B', 'C'] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => setTerminalFilter(t)}
-                className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
-                  terminalFilter === t
-                    ? 'bg-white text-[#0F172A] shadow-xs'
-                    : 'text-[#475569] hover:text-[#0F172A]'
-                }`}
-              >
-                {t === 'ALL' ? 'All terminals' : `Terminal ${t}`}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <input
+              type="date"
+              aria-label="Matrix view UTC date"
+              value={viewDate}
+              onChange={(e) => {
+                if (e.target.value) setViewDate(e.target.value);
+              }}
+              className="px-2.5 py-1 text-xs font-mono bg-white border border-[#CBD2DC] rounded-md text-[#0F172A]"
+            />
+            <div className="inline-flex items-center bg-[#F1F3F6] p-1 rounded-md" role="group" aria-label="Timeline window">
+              {(['peak', 'day', 'full'] as TimelinePreset[]).map((key) => (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => setWindowPreset(key)}
+                  className={`px-2.5 py-1 text-xs font-mono font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    windowPreset === key
+                      ? 'bg-white text-[#0F172A] shadow-xs'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {WINDOW_PRESETS[key].label}
+                </button>
+              ))}
+            </div>
+            <div
+              className="inline-flex items-center bg-[#F1F3F6] p-1 rounded-md"
+              role="group"
+              aria-label="Filter gates by terminal"
+            >
+              {(['ALL', 'A', 'B', 'C'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setTerminalFilter(t)}
+                  className={`px-3 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 ${
+                    terminalFilter === t
+                      ? 'bg-white text-[#0F172A] shadow-xs'
+                      : 'text-[#475569] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {t === 'ALL' ? 'All terminals' : `Term ${t}`}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
         {/* Unassigned holding strip */}
         <div
-          onDragOver={(e) => e.preventDefault()}
+          onDragOver={(e) => {
+            if (canEdit) e.preventDefault();
+          }}
           onDrop={(e) => {
+            if (!canEdit) return;
             e.preventDefault();
             const id = e.dataTransfer.getData('text/plain') || draggingFlightId;
             if (id) void executeAssign(id, null);
@@ -222,8 +289,10 @@ export function GateMatrixView({
               <button
                 key={flight.id}
                 type="button"
-                draggable
+                disabled={!canEdit}
+                draggable={canEdit}
                 onDragStart={(e) => {
+                  if (!canEdit) return;
                   setDraggingFlightId(flight.id);
                   e.dataTransfer.setData('text/plain', flight.id);
                 }}
@@ -231,13 +300,16 @@ export function GateMatrixView({
                   setDraggingFlightId(null);
                   setHoverGateId(null);
                 }}
-                onClick={() =>
-                  setSelectedFlightId((prev) => (prev === flight.id ? null : flight.id))
-                }
-                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs border rounded-md transition-colors cursor-grab active:cursor-grabbing ${
-                  selectedFlightId === flight.id
-                    ? 'bg-[#0B57D0] text-white border-[#0846AD]'
-                    : 'bg-[#FFFBEB] text-[#92400E] border-[#F59E0B] hover:bg-[#FEF3C7]'
+                onClick={() => {
+                  if (!canEdit) return;
+                  setSelectedFlightId((prev) => (prev === flight.id ? null : flight.id));
+                }}
+                className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs border rounded-md transition-colors ${
+                  !canEdit
+                    ? 'cursor-default opacity-80 bg-[#FFFBEB] text-[#92400E] border-[#F59E0B]'
+                    : selectedFlightId === flight.id
+                    ? 'bg-[#0B57D0] text-white border-[#0846AD] cursor-pointer'
+                    : 'bg-[#FFFBEB] text-[#92400E] border-[#F59E0B] hover:bg-[#FEF3C7] cursor-grab active:cursor-grabbing'
                 }`}
               >
                 <GripVertical className="w-3.5 h-3.5 opacity-70" />
@@ -275,10 +347,10 @@ export function GateMatrixView({
                 Gate · Capabilities
               </div>
               <div className="relative h-9 flex items-center px-3">
-                {HOUR_TICKS.map((tick, idx) => (
+                {hourTicks.map((tick, idx) => (
                   <span
                     key={tick}
-                    style={{ left: `${(idx / (HOUR_TICKS.length - 1)) * 100}%` }}
+                    style={{ left: `${(idx / (hourTicks.length - 1)) * 100}%` }}
                     className="absolute text-[11px] font-mono text-[#64748B] tabular-nums -translate-x-1/2 first:translate-x-0 last:-translate-x-full px-1"
                   >
                     {tick}
@@ -290,9 +362,12 @@ export function GateMatrixView({
             {/* Gate Rows */}
             <div className="divide-y divide-[#E2E6EC]">
               {visibleGates.map((gate) => {
-                const gateFlights = flights.filter(
-                  (f) => f.gateId === gate.id && f.status !== 'Cancelled'
-                );
+                const gateFlights = flights.filter((f) => {
+                  if (f.gateId !== gate.id || f.status === 'Cancelled') return false;
+                  const w = computeAbsoluteFlightWindow(f);
+                  return w.end > windowStartAbs && w.start < windowEndAbs;
+                });
+                const gateIncidents = openIncidentsByGate.get(gate.id) ?? [];
                 const compatForSelected = selectedFlight
                   ? checkGateCompatibility(selectedFlight, gate)
                   : null;
@@ -310,6 +385,7 @@ export function GateMatrixView({
                   <div
                     key={gate.id}
                     onDragOver={(e) => {
+                      if (!canEdit) return;
                       e.preventDefault();
                       if (hoverGateId !== gate.id) setHoverGateId(gate.id);
                     }}
@@ -317,12 +393,13 @@ export function GateMatrixView({
                       if (hoverGateId === gate.id) setHoverGateId(null);
                     }}
                     onDrop={(e) => {
+                      if (!canEdit) return;
                       e.preventDefault();
                       const id = e.dataTransfer.getData('text/plain') || draggingFlightId;
                       if (id) void executeAssign(id, gate.id);
                     }}
                     onClick={() => {
-                      if (selectedFlight && !busy) {
+                      if (canEdit && selectedFlight && !busy) {
                         void executeAssign(selectedFlight.id, gate.id);
                       }
                     }}
@@ -350,6 +427,18 @@ export function GateMatrixView({
                           T{gate.terminal}
                           {gate.internationalCapable ? ' · INTL' : ''}
                         </span>
+                        {gateIncidents.length > 0 && (
+                          <span
+                            title={gateIncidents.map((i) => `${i.severity}: ${i.title}`).join(' | ')}
+                            className={
+                              gateIncidents.some((i) => i.severity === 'High')
+                                ? 'text-[#B91C1C]'
+                                : 'text-[#B45309]'
+                            }
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5" aria-label="Linked open incident" />
+                          </span>
+                        )}
                         {canEdit ? (
                           <button
                             type="button"
@@ -412,8 +501,10 @@ export function GateMatrixView({
                           <Wrench className="w-3.5 h-3.5 text-[#B45309] ml-auto" aria-label="Maintenance" />
                         ) : null}
                       </div>
-                      <div className="text-[11px] text-[#64748B] capitalize">
-                        {gate.status === 'Maintenance'
+                      <div className="text-[11px] text-[#64748B] capitalize truncate">
+                        {gateIncidents.length > 0
+                          ? `Incident: ${gateIncidents[0].title}`
+                          : gate.status === 'Maintenance'
                           ? 'Offline — maintenance'
                           : gate.supportedSizes.join(', ')}
                       </div>
@@ -422,19 +513,21 @@ export function GateMatrixView({
                     {/* Timeline Track */}
                     <div className="relative h-[54px] px-2">
                       {/* Hour gridlines */}
-                      {HOUR_TICKS.slice(1, -1).map((_, idx) => (
+                      {hourTicks.slice(1, -1).map((_, idx) => (
                         <div
                           key={idx}
-                          style={{ left: `${((idx + 1) / (HOUR_TICKS.length - 1)) * 100}%` }}
+                          style={{ left: `${((idx + 1) / (hourTicks.length - 1)) * 100}%` }}
                           className="absolute top-0 bottom-0 w-px bg-[#F1F3F6] pointer-events-none"
                         />
                       ))}
                       {/* Current time indicator */}
-                      <div
-                        style={{ left: `${currentLinePct}%` }}
-                        className="absolute top-0 bottom-0 w-px bg-[#0B57D0]/60 pointer-events-none z-10"
-                        title={`Reference UTC ${currentSimTime}`}
-                      />
+                      {currentLineVisible && (
+                        <div
+                          style={{ left: `${currentLinePct}%` }}
+                          className="absolute top-0 bottom-0 w-px bg-[#0B57D0]/60 pointer-events-none z-10"
+                          title={`Reference UTC ${currentSimDate} ${currentSimTime}`}
+                        />
+                      )}
 
                       {gateFlights.map((flight) => {
                         const style = getBlockStyle(flight);
@@ -442,8 +535,9 @@ export function GateMatrixView({
                           <button
                             key={flight.id}
                             type="button"
-                            draggable
+                            draggable={canEdit}
                             onDragStart={(e) => {
+                              if (!canEdit) return;
                               e.stopPropagation();
                               setDraggingFlightId(flight.id);
                               e.dataTransfer.setData('text/plain', flight.id);
@@ -454,6 +548,7 @@ export function GateMatrixView({
                             }}
                             onClick={(e) => {
                               e.stopPropagation();
+                              if (!canEdit) return;
                               if (selectedFlightId === flight.id) {
                                 setSelectedFlightId(null);
                               } else {
@@ -462,13 +557,13 @@ export function GateMatrixView({
                             }}
                             onDoubleClick={(e) => {
                               e.stopPropagation();
-                              onEditFlight(flight);
+                              if (canEdit) onEditFlight(flight);
                             }}
                             style={style}
-                            title={`${flight.flightNumber} (${flight.origin}→${flight.destination}) · ${flight.estimatedTime} UTC · ${flight.aircraftType} · Double-click to edit`}
-                            className={`absolute top-2 bottom-2 border rounded px-2 text-left flex flex-col justify-center overflow-hidden cursor-grab active:cursor-grabbing z-20 transition-shadow hover:shadow-xs ${getBlockColors(
-                              flight
-                            )}`}
+                            title={`${flight.flightNumber} (${flight.origin}→${flight.destination}) · ${flight.flightDate} ${flight.estimatedTime} UTC · ${flight.aircraftType}${canEdit ? ' · Double-click to edit' : ''}`}
+                            className={`absolute top-2 bottom-2 border rounded px-2 text-left flex flex-col justify-center overflow-hidden z-20 transition-shadow hover:shadow-xs ${
+                              canEdit ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+                            } ${getBlockColors(flight)}`}
                           >
                             <div className="flex items-center gap-1.5 leading-none">
                               <span className="font-mono text-xs font-semibold truncate">
@@ -500,7 +595,7 @@ export function GateMatrixView({
           <span className="text-[#92400E]">Delayed / Hold — amber</span>
           <span className="text-[#166534]">Arrived / Departed — green</span>
           <span className="ml-auto font-mono tabular-nums text-[#0B57D0]">
-            Blue vertical rule: {currentSimTime} UTC
+            Viewing {viewDate} ({preset.label}) · Ref: {currentSimDate} {currentSimTime} UTC
           </span>
         </div>
       </section>

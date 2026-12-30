@@ -591,6 +591,8 @@ function makeIncidents(nowIso: string): Incident[] {
       category: 'Terminal',
       severity: 'High',
       location: 'Terminal B · Gate B4',
+      linkedGateId: 'G-B4',
+      linkedTerminal: 'B',
       status: 'Open',
       description:
         'Hydraulic leveling actuator tripped fault code during inspection. Gate closed pending replacement valve; DL2210 held unassigned.',
@@ -604,6 +606,7 @@ function makeIncidents(nowIso: string): Incident[] {
       category: 'Baggage System',
       severity: 'Medium',
       location: 'Terminal C · BHS Lower Level',
+      linkedTerminal: 'C',
       status: 'Monitoring',
       description:
         'Intermittent tag scanner misses on transfer chute C-02 causing manual re-check routing. Maintenance team calibrating sensor array.',

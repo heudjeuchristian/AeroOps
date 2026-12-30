@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, Truck, Users } from 'lucide-react';
-import { parseTimeToMinutes } from '../../shared/ops.ts';
+import { DEFAULT_SIM_DATE, toEpochMinutes } from '../../shared/ops.ts';
 import type { AirportState, EquipmentStatus, GroundEquipment } from '../../shared/types.ts';
 
 interface CrewEquipmentViewProps {
@@ -28,13 +28,18 @@ export function CrewEquipmentView({
     [state.flights]
   );
 
-  // Detect wide-body bottleneck: 2+ active wide-body flights within 90m of current sim time
+  // Detect wide-body bottleneck: 2+ active wide-body flights within 90m of current sim date/time
   const wideBodyPeakCount = useMemo(() => {
-    const now = parseTimeToMinutes(state.meta.currentSimTime);
-    return activeFlights.filter(
-      (f) => f.aircraftSize === 'wide' && Math.abs(parseTimeToMinutes(f.estimatedTime) - now) <= 90
-    ).length;
-  }, [activeFlights, state.meta.currentSimTime]);
+    const nowAbs = toEpochMinutes(
+      state.meta.currentSimDate || DEFAULT_SIM_DATE,
+      state.meta.currentSimTime
+    );
+    return activeFlights.filter((f) => {
+      if (f.aircraftSize !== 'wide') return false;
+      const fltAbs = toEpochMinutes(f.flightDate || DEFAULT_SIM_DATE, f.estimatedTime);
+      return Math.abs(fltAbs - nowAbs) <= 90;
+    }).length;
+  }, [activeFlights, state.meta.currentSimDate, state.meta.currentSimTime]);
 
   const teamStats = useMemo(() => {
     return state.crewShifts.map((shift) => {

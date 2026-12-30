@@ -17,8 +17,9 @@ export function HandoverModal({ open, state, onClose }: HandoverModalProps) {
     const delayed = state.flights.filter((f) => f.status === 'Delayed' || f.status === 'Hold');
     const unassigned = state.flights.filter((f) => f.gateId === null && f.status !== 'Cancelled');
     const offlineGates = state.gates.filter((g) => g.status === 'Maintenance');
+    const flightMap = new Map(state.flights.map((f) => [f.id, f]));
     const overdueTasks = state.turnaroundTasks.filter((t) =>
-      isTaskOverdue(t, state.meta.currentSimTime)
+      isTaskOverdue(t, state.meta.currentSimTime, state.meta.currentSimDate, flightMap.get(t.flightId))
     );
     const atRisk = computeConnectionRisks(state).filter(
       (r) => r.link.resolvedAction === 'None' && r.riskLevel !== 'Safe'

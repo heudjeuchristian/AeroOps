@@ -133,6 +133,23 @@ export function computeDelayMinutes(scheduledTime: string, estimatedTime: string
   return diff > 0 ? diff : 0;
 }
 
+export function compareFlightsBySchedule(a: Flight, b: Flight): number {
+  const aAbs = toEpochMinutes(a.flightDate || DEFAULT_SIM_DATE, a.estimatedTime);
+  const bAbs = toEpochMinutes(b.flightDate || DEFAULT_SIM_DATE, b.estimatedTime);
+  return aAbs - bAbs || a.flightNumber.localeCompare(b.flightNumber);
+}
+
+export function computeTaskDueEpochMinutes(
+  task: TurnaroundTask,
+  flight?: Pick<Flight, 'flightDate' | 'estimatedTime'>
+): number {
+  if (flight) {
+    const flightAbs = toEpochMinutes(flight.flightDate || DEFAULT_SIM_DATE, flight.estimatedTime);
+    return flightAbs + task.dueOffsetMinutes;
+  }
+  return toEpochMinutes(DEFAULT_SIM_DATE, task.dueTime);
+}
+
 export function isFlightOccupyingGate(flight: Flight): boolean {
   return flight.gateId !== null && flight.status !== 'Cancelled';
 }
@@ -227,8 +244,18 @@ export function checkGateCompatibility(
   };
 }
 
-export function isTaskOverdue(task: TurnaroundTask, currentSimTime: string): boolean {
+export function isTaskOverdue(
+  task: TurnaroundTask,
+  currentSimTime: string,
+  currentSimDate?: string,
+  flight?: Pick<Flight, 'flightDate' | 'estimatedTime'>
+): boolean {
   if (task.status === 'Completed') return false;
+  if (currentSimDate && flight) {
+    const simAbs = toEpochMinutes(currentSimDate, currentSimTime);
+    const dueAbs = computeTaskDueEpochMinutes(task, flight);
+    return dueAbs < simAbs;
+  }
   return parseTimeToMinutes(task.dueTime) < parseTimeToMinutes(currentSimTime);
 }
 
@@ -300,8 +327,14 @@ export function computeKpis(state: AirportState): OpsKpis {
   const totalTasks = state.turnaroundTasks.length;
   const turnaroundCompletionRate =
     totalTasks === 0 ? 100 : Math.round((completedTasks / totalTasks) * 1000) / 10;
+  const flightMap = new Map(state.flights.map((f) => [f.id, f]));
   const overdueTasks = state.turnaroundTasks.filter((t) =>
-    isTaskOverdue(t, state.meta.currentSimTime)
+    isTaskOverdue(
+      t,
+      state.meta.currentSimTime,
+      state.meta.currentSimDate,
+      flightMap.get(t.flightId)
+    )
   ).length;
 
   const totalBags = state.baggageItems.length;

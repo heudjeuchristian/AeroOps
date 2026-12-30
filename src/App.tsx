@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  BarChart3,
   CheckCircle2,
   ClipboardCheck,
   FileText,
@@ -14,6 +15,7 @@ import {
   Plane,
   Plus,
   RotateCcw,
+  Search,
   Shield,
   SlidersHorizontal,
   Users,
@@ -23,6 +25,7 @@ import { computeKpis, hasPermission, ROLE_LABELS } from '../shared/ops.ts';
 import type {
   AirportState,
   BaggageStatus,
+  BulkDelayInput,
   ConnectionResolution,
   CreateBaggageInput,
   CreateFlightInput,
@@ -51,6 +54,9 @@ import { IrropsView } from './components/IrropsView.tsx';
 import { IncidentsView } from './components/IncidentsView.tsx';
 import { CrewEquipmentView } from './components/CrewEquipmentView.tsx';
 import { AuditLogView } from './components/AuditLogView.tsx';
+import { AnalyticsView } from './components/AnalyticsView.tsx';
+import { CommandPalette } from './components/CommandPalette.tsx';
+import { FidsKioskView } from './components/FidsKioskView.tsx';
 import { WeatherClockStrip } from './components/WeatherClockStrip.tsx';
 import { FlightModal } from './components/FlightModal.tsx';
 import { HandoverModal } from './components/HandoverModal.tsx';
@@ -80,6 +86,7 @@ const NAV_ITEMS: Array<{
   { id: 'irrops', label: 'IRROPS & Risk', title: 'IRROPS & Connection Risk', icon: GitCompareArrows },
   { id: 'incidents', label: 'Incidents', title: 'Incidents & NOTAMs', icon: AlertTriangle },
   { id: 'crew', label: 'Crew & GSE', title: 'Crew Shifts & Equipment', icon: Users },
+  { id: 'analytics', label: 'Analytics', title: 'Analytics & SLA', icon: BarChart3 },
   { id: 'audit', label: 'Audit Log', title: 'Audit Log & Rollback', icon: History },
 ];
 
@@ -106,10 +113,23 @@ export default function App() {
   const [editingFlight, setEditingFlight] = useState<Flight | null>(null);
   const [handoverOpen, setHandoverOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [displayModeOpen, setDisplayModeOpen] = useState(false);
   const [copilotPromptSeed, setCopilotPromptSeed] = useState<string | undefined>(undefined);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   useEffect(() => {
     setApiRole(role);
@@ -231,6 +251,17 @@ export default function App() {
     const res = await api.deleteFlight(id);
     setState(res.state);
     showToast('success', 'Flight removed from active board.');
+  };
+
+  const handleBulkDelay = async (input: BulkDelayInput) => {
+    const res = await api.bulkDelayFlights(input);
+    setState(res.state);
+    const sign = input.deltaMinutes > 0 ? '+' : '';
+    const skippedNote = res.skippedIds.length > 0 ? ` (${res.skippedIds.length} skipped)` : '';
+    showToast(
+      'success',
+      `Adjusted ${res.updatedCount} flight${res.updatedCount === 1 ? '' : 's'} by ${sign}${input.deltaMinutes}m${skippedNote}.`
+    );
   };
 
   const handleInlineStatusChange = async (flightId: string, status: FlightStatus) => {
@@ -612,6 +643,17 @@ export default function App() {
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
+              onClick={() => setCommandPaletteOpen(true)}
+              aria-label="Quick search"
+              title="Quick search (Ctrl/Cmd+K)"
+              className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-[#475569] hover:text-[#0F172A] bg-white border border-[#CBD2DC] rounded-md hover:bg-[#F6F7F9] transition-colors whitespace-nowrap shrink-0"
+            >
+              <Search className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Search</span>
+              <span className="hidden md:inline font-mono text-[10px] text-[#94A3B8]">⌘K</span>
+            </button>
+            <button
+              type="button"
               disabled={!hasPermission(role, 'flights:write')}
               onClick={handleOpenCreateFlight}
               title={
@@ -707,10 +749,14 @@ export default function App() {
                   <FlightBoardView
                     flights={state.flights}
                     gates={state.gates}
+                    incidents={state.incidents ?? []}
+                    currentSimDate={state.meta.currentSimDate}
                     canEdit={hasPermission(role, 'flights:write')}
                     onCreateClick={handleOpenCreateFlight}
                     onEditClick={handleOpenEditFlight}
                     onStatusChange={handleInlineStatusChange}
+                    onBulkDelay={handleBulkDelay}
+                    onOpenDisplay={() => setDisplayModeOpen(true)}
                   />
                 </ErrorBoundary>
               )}
@@ -720,6 +766,8 @@ export default function App() {
                   <GateMatrixView
                     flights={state.flights}
                     gates={state.gates}
+                    incidents={state.incidents ?? []}
+                    currentSimDate={state.meta.currentSimDate}
                     currentSimTime={state.meta.currentSimTime}
                     canEdit={hasPermission(role, 'gates:write')}
                     onAssignGate={handleAssignGate}
@@ -735,6 +783,7 @@ export default function App() {
                     flights={state.flights}
                     gates={state.gates}
                     tasks={state.turnaroundTasks}
+                    currentSimDate={state.meta.currentSimDate}
                     currentSimTime={state.meta.currentSimTime}
                     canEdit={hasPermission(role, 'turnarounds:write')}
                     onToggleTask={handleToggleTurnaround}
@@ -779,6 +828,8 @@ export default function App() {
                 <ErrorBoundary panelName="Incidents & NOTAMs">
                   <IncidentsView
                     incidents={state.incidents ?? []}
+                    gates={state.gates}
+                    flights={state.flights}
                     canEdit={hasPermission(role, 'incidents:write')}
                     onCreateIncident={handleCreateIncident}
                     onUpdateIncident={handleUpdateIncident}
@@ -794,6 +845,12 @@ export default function App() {
                     canEdit={hasPermission(role, 'crew:write')}
                     onUpdateEquipment={handleUpdateEquipment}
                   />
+                </ErrorBoundary>
+              )}
+
+              {activeNav === 'analytics' && (
+                <ErrorBoundary panelName="Analytics & SLA">
+                  <AnalyticsView state={state} />
                 </ErrorBoundary>
               )}
 
@@ -841,6 +898,19 @@ export default function App() {
             onGeneratePlan={handleGeneratePlan}
             onApplyProposal={handleApplyProposal}
             onRejectProposal={handleRejectProposal}
+          />
+          <CommandPalette
+            open={commandPaletteOpen}
+            state={state}
+            canEditFlights={hasPermission(role, 'flights:write')}
+            onClose={() => setCommandPaletteOpen(false)}
+            onNavigate={setActiveNav}
+            onEditFlight={handleOpenEditFlight}
+          />
+          <FidsKioskView
+            open={displayModeOpen}
+            state={state}
+            onExit={() => setDisplayModeOpen(false)}
           />
         </>
       )}
