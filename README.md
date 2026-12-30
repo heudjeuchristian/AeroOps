@@ -64,9 +64,16 @@ Configure these in `.env` (or AI Studio **Settings > Secrets**):
 - `npm run lint` — Runs TypeScript type-checking (`tsc --noEmit`).
 - `npm test` — Runs domain unit tests (`tests/ops.test.ts`) and Express API integration tests (`tests/api.test.ts`) via Node's built-in test runner and `tsx`.
 
+## Deploying to Vercel
+
+- The repository includes `vercel.json`, `server/vercel.ts`, and `api/index.js` so Vercel serves the built Vite frontend from `dist/` and routes all `/api/*` requests to the Express serverless function (`build/api.js`, generated during `npm run build`).
+- Add `GEMINI_API_KEY` under **Project Settings → Environment Variables** in Vercel to enable the AI Ops Copilot.
+- On Vercel serverless, state is stored in `/tmp/aeroops-data/aeroops-store.json`, which is ephemeral across cold starts and separate function instances (a persistent cloud database can be plugged in later).
+
 ## Known Limitations
 
-- Data is persisted to a single local JSON file (`data/aeroops-store.json`) with atomic writes rather than a cloud database (planned for a future release).
+- Data is persisted to a single local JSON file (`data/aeroops-store.json`, or `/tmp/aeroops-data/aeroops-store.json` on Vercel) with atomic writes rather than a cloud database (planned for a future release).
+- Live multi-desk SSE sync runs on persistent Node.js servers; serverless hosts like Vercel fall back cleanly to single-desk mode without SSE timeouts.
 - Desk roles enforce permission boundaries for workflow separation and API checks using the simulator switcher (`X-AeroOps-Role`), without external sign-in/authentication accounts yet.
 - Undo snapshots are retained for the 20 most recent reversible mutations to keep state compact.
 - Flights, gate timelines, turnaround overdue checks, and connections use multi-day UTC epoch math (`YYYY-MM-DD` + `HH:MM`); turnaround due time labels remain formatted as `HH:MM` UTC.

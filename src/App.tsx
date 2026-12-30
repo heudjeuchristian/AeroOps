@@ -98,6 +98,7 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [connectedDesks, setConnectedDesks] = useState<number>(1);
   const [liveConnected, setLiveConnected] = useState(false);
+  const [serverlessMode, setServerlessMode] = useState(false);
 
   const [role, setRole] = useState<UserRole>(() => {
     try {
@@ -170,57 +171,89 @@ export default function App() {
     void loadState();
   }, [loadState]);
 
-  // Real-time Server-Sent Events sync across open browser tabs / desks
+  // Real-time Server-Sent Events sync across open browser tabs / desks (disabled on serverless hosts)
   useEffect(() => {
+    let cancelled = false;
     let source: EventSource | null = null;
-    try {
-      source = new EventSource('/api/events');
 
-      source.addEventListener('init', (evt) => {
-        setLiveConnected(true);
-        try {
-          const data = JSON.parse((evt as MessageEvent).data) as { connectedDesks?: number };
-          if (typeof data.connectedDesks === 'number') setConnectedDesks(data.connectedDesks);
-        } catch {
-          // Ignore malformed event
+    const connect = async () => {
+      try {
+        const res = await fetch('/api/health');
+        if (res.ok) {
+          const health = (await res.json()) as { realtime?: boolean };
+          if (cancelled) return;
+          if (health.realtime === false) {
+            setServerlessMode(true);
+            setLiveConnected(false);
+            return;
+          }
         }
-      });
+      } catch {
+        // Proceed to SSE connection attempt if health check is unavailable
+      }
+      if (cancelled) return;
 
-      source.addEventListener('presence:updated', (evt) => {
-        try {
-          const data = JSON.parse((evt as MessageEvent).data) as { connectedDesks?: number };
-          if (typeof data.connectedDesks === 'number') setConnectedDesks(data.connectedDesks);
-        } catch {
-          // Ignore malformed event
-        }
-      });
+      try {
+        source = new EventSource('/api/events');
 
-      source.addEventListener('state:updated', (evt) => {
-        try {
-          const data = JSON.parse((evt as MessageEvent).data) as {
-            revision?: number;
-            connectedDesks?: number;
-          };
-          if (typeof data.connectedDesks === 'number') setConnectedDesks(data.connectedDesks);
-          setState((prev) => {
-            if (!prev || (typeof data.revision === 'number' && data.revision > prev.meta.revision)) {
-              void loadState(true);
+        source.addEventListener('init', (evt) => {
+          setLiveConnected(true);
+          try {
+            const data = JSON.parse((evt as MessageEvent).data) as {
+              connectedDesks?: number;
+              realtime?: boolean;
+            };
+            if (data.realtime === false) {
+              setServerlessMode(true);
+              setLiveConnected(false);
+              source?.close();
+              return;
             }
-            return prev;
-          });
-        } catch {
-          void loadState(true);
-        }
-      });
+            if (typeof data.connectedDesks === 'number') setConnectedDesks(data.connectedDesks);
+          } catch {
+            // Ignore malformed event
+          }
+        });
 
-      source.onerror = () => {
+        source.addEventListener('presence:updated', (evt) => {
+          try {
+            const data = JSON.parse((evt as MessageEvent).data) as { connectedDesks?: number };
+            if (typeof data.connectedDesks === 'number') setConnectedDesks(data.connectedDesks);
+          } catch {
+            // Ignore malformed event
+          }
+        });
+
+        source.addEventListener('state:updated', (evt) => {
+          try {
+            const data = JSON.parse((evt as MessageEvent).data) as {
+              revision?: number;
+              connectedDesks?: number;
+            };
+            if (typeof data.connectedDesks === 'number') setConnectedDesks(data.connectedDesks);
+            setState((prev) => {
+              if (!prev || (typeof data.revision === 'number' && data.revision > prev.meta.revision)) {
+                void loadState(true);
+              }
+              return prev;
+            });
+          } catch {
+            void loadState(true);
+          }
+        });
+
+        source.onerror = () => {
+          setLiveConnected(false);
+        };
+      } catch {
         setLiveConnected(false);
-      };
-    } catch {
-      setLiveConnected(false);
-    }
+      }
+    };
+
+    void connect();
 
     return () => {
+      cancelled = true;
       source?.close();
     };
   }, [loadState]);
@@ -554,12 +587,18 @@ export default function App() {
               <div className="flex items-center gap-1.5">
                 <span
                   className={`w-1.5 h-1.5 rounded-full ${
-                    liveConnected ? 'bg-[#15803D]' : 'bg-[#94A3B8]'
+                    serverlessMode
+                      ? 'bg-[#0B57D0]'
+                      : liveConnected
+                      ? 'bg-[#15803D]'
+                      : 'bg-[#94A3B8]'
                   }`}
                   aria-hidden="true"
                 />
                 <span>
-                  {liveConnected
+                  {serverlessMode
+                    ? 'Single-desk mode (serverless)'
+                    : liveConnected
                     ? `Live sync · ${connectedDesks} desk${connectedDesks === 1 ? '' : 's'}`
                     : 'Reconnecting sync...'}
                 </span>

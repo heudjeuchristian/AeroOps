@@ -73,18 +73,33 @@ export function createApiApp(store: AeroOpsStore = airportStore) {
     });
   });
 
+  const isServerless = Boolean(process.env.VERCEL);
+
   app.get('/api/events', (req: Request, res: Response) => {
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
     res.flushHeaders?.();
 
-    sseClients.add(res);
     const current = store.getState();
+    if (isServerless) {
+      res.write(
+        `retry: 60000\nevent: init\ndata: ${JSON.stringify({
+          revision: current.meta.revision,
+          connectedDesks: 1,
+          realtime: false,
+        })}\n\n`
+      );
+      res.end();
+      return;
+    }
+
+    sseClients.add(res);
     res.write(
       `event: init\ndata: ${JSON.stringify({
         revision: current.meta.revision,
         connectedDesks: sseClients.size,
+        realtime: true,
       })}\n\n`
     );
     broadcastSse('presence:updated', { connectedDesks: sseClients.size });
@@ -107,7 +122,8 @@ export function createApiApp(store: AeroOpsStore = airportStore) {
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
       status: 'ok',
-      connectedDesks: sseClients.size,
+      realtime: !isServerless,
+      connectedDesks: isServerless ? 1 : sseClients.size,
       aiConfigured:
         Boolean(process.env.GEMINI_API_KEY) &&
         process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY',

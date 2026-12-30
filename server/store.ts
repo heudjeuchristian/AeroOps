@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {
@@ -47,7 +48,10 @@ import {
 } from '../shared/types.ts';
 import { createSeedState } from './seed.ts';
 
-const DATA_DIR = path.resolve(process.cwd(), 'data');
+const IS_VERCEL = Boolean(process.env.VERCEL);
+const DATA_DIR = IS_VERCEL
+  ? path.join(os.tmpdir(), 'aeroops-data')
+  : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.resolve(DATA_DIR, 'aeroops-store.json');
 const MAX_AUDIT_ENTRIES = 60;
 const MAX_UNDO_SNAPSHOTS = 20;
@@ -143,13 +147,17 @@ export class AeroOpsStore {
   }
 
   private persistToDisk(next: AirportState): void {
-    const dir = path.dirname(this.storePath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
+    try {
+      const dir = path.dirname(this.storePath);
+      if (!fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true });
+      }
+      const tmpPath = `${this.storePath}.tmp`;
+      fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), 'utf8');
+      fs.renameSync(tmpPath, this.storePath);
+    } catch (err) {
+      console.warn('Unable to persist AeroOps store to disk; continuing in memory.', err);
     }
-    const tmpPath = `${this.storePath}.tmp`;
-    fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), 'utf8');
-    fs.renameSync(tmpPath, this.storePath);
   }
 
   private appendAudit(
