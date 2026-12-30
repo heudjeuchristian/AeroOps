@@ -1,0 +1,6 @@
+{
+  "name": "AeroOps — Airport Management System",
+  "description": "Full-stack airport operations dashboard for flight scheduling, gate allocation with conflict prevention, turnaround tracking, baggage routing, and AI-assisted operational planning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
